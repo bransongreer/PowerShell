@@ -1,0 +1,77 @@
+$WinEvents = Get-WinEvent -FilterHashtable @{
+
+    LogName='Security'; 
+    ID=4624
+
+}
+
+$UniqueEvents = $WinEvents | % {$_.Properties[18].Value} | Sort-Object | Get-Unique
+
+$ReverseZones = @()
+$IPAddresses = @()
+
+$UniqueEvents | ForEach-Object {
+
+    If ($_.IndexOf(".") -ne -1){
+
+        $SplitAddress = $_.Split(".")
+        [Array]::Reverse($SplitAddress)
+        $SplitAddress = $SplitAddress[1..($SplitAddress.Length-1)]
+
+        $ReverseZones += ($SplitAddress[0] + "." + $SplitAddress[1] + "." + $SplitAddress[2] + ".in-addr.arpa")
+
+        $IPAddresses += $_
+
+    }
+
+
+}
+
+$ReverseZonesFinal = $ReverseZones | Sort-Object | Get-Unique
+
+# Check DNS
+
+$MissingZones = @()
+
+
+$ReverseZonesFinal | ForEach-Object {
+        
+        $CurrentZone = $_
+
+        Try {
+
+            $DiscardedOutput = Get-DnsServerZone -Name $CurrentZone -ErrorAction Stop
+
+            }
+
+        Catch{
+
+             $MissingZones += $CurrentZone
+
+            }
+
+    }
+
+Write-Output "`n"
+
+Write-Output "DNS was checked for the following reverse zones: `n"
+
+$ReverseZonesFinal + "`n"
+
+Write-Output "The following IP addresses did not resolve to a hostname: `n"
+
+$IPAddresses + "`n"
+
+Write-Output "The following DNS reverse zones may not be present in DNS (but should be):`n"
+
+If ($MissingZones.Count -eq "0") {
+
+    Write-Output "None. `n"
+
+}
+
+Else {
+
+    $MissingZones + "`n"
+
+    }
