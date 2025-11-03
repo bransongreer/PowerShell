@@ -1,22 +1,49 @@
+<#
+
+Author: Branson Greer, Cloud Engineer
+
+Title: Microsoft Defender NNR Health Issue Check
+
+Purpose: Running this script on a domain controller will check the Event Logs for the Security Event ID 4624: "An account was successfully logged on.", revealing devices on the network served by the DC.
+         Checks are completed to find out the following:
+
+            1. Is there a PTR record for the discovered device in DNS?
+            2. Is there a matching reverse lookup zone for the IP?
+            3. Is TCP Port 135 open between the DC and the device?
+            4. Is TCP Port 3389 open between the DC and the device?
+
+         See the following Microsoft documentation for the recommended configuration:
+
+            https://aka.ms/mdi/nnr/troubleshooting
+
+############################################################################################>
+
+<#
+    Checks
+############################################################################################>
+
+# Get all relevant events
 $WinEvents = Get-WinEvent -FilterHashtable @{
 
-    LogName='Security'; 
-    ID=4624
+    LogName = 'Security'; 
+    ID      = 4624
 
 }
 
-$UniqueEvents = $WinEvents | % {$_.Properties[18].Value} | Sort-Object | Get-Unique
+# Get the unique addresses from the collection of events.  $_.Properties[18].Value is the local, IPv4, or IPv6 address related to the event.
+$UniqueEvents = $WinEvents | ForEach-Object { $_.Properties[18].Value } | Sort-Object | Get-Unique
 
 $ReverseZones = @()
 $IPAddresses = @()
 
+# Get ONLY IPv4 addresses, and create an array of reverse zones that should exist based on these IP addresses.
 $UniqueEvents | ForEach-Object {
 
-    If ($_.IndexOf(".") -ne -1){
+    If ($_.IndexOf(".") -ne -1) {
 
         $SplitAddress = $_.Split(".")
         [Array]::Reverse($SplitAddress)
-        $SplitAddress = $SplitAddress[1..($SplitAddress.Length-1)]
+        $SplitAddress = $SplitAddress[1..($SplitAddress.Length - 1)]
 
         $ReverseZones += ($SplitAddress[0] + "." + $SplitAddress[1] + "." + $SplitAddress[2] + ".in-addr.arpa")
 
@@ -27,40 +54,129 @@ $UniqueEvents | ForEach-Object {
 
 }
 
+# Reduce the array of reverse zones to unique items.
 $ReverseZonesFinal = $ReverseZones | Sort-Object | Get-Unique
 
-# Check DNS
+
 
 $MissingZones = @()
 
 
+# Check DNS to see if each of the reverse zones exists, and collect any missing zones in $MissingZones.
 $ReverseZonesFinal | ForEach-Object {
         
-        $CurrentZone = $_
+    $CurrentZone = $_
 
-        Try {
+    Try {
 
-            $DiscardedOutput = Get-DnsServerZone -Name $CurrentZone -ErrorAction Stop
-
-            }
-
-        Catch{
-
-             $MissingZones += $CurrentZone
-
-            }
+        $DiscardedOutput = Get-DnsServerZone -Name $CurrentZone -ErrorAction Stop 3>$null
 
     }
+
+    Catch {
+
+        $MissingZones += $CurrentZone
+
+    }
+
+}
+
+$CheckPort135 = @()
+$CheckPort3389 = @()
+$CheckPTR = @()
+
+# Check DNS for the domain controller's connectivity to each of the IP addresses over TCP Port 135, and collect any IPs that cannot connect in $CheckPort135.
+$IPAddresses | ForEach-Object {
+
+    $CurrentAddress = $_
+
+    Try {
+
+        $DiscardedOutput = TNC $CurrentAddress -Port 135 -ErrorAction Stop 3>$null
+
+    }
+
+    Catch {
+
+        $CheckPort135 += $CurrentAddress
+
+    }
+
+}
+
+# Check DNS for the domain controller's connectivity to each of the IP addresses over TCP Port 3389, and collect any IPs that cannot connect in $CheckPort3389.
+$IPAddresses | ForEach-Object {
+
+    $CurrentAddress = $_
+
+    Try {
+
+        $DiscardedOutput = TNC $CurrentAddress -Port 3389 -ErrorAction Stop 3>$null
+
+    }
+
+    Catch {
+
+        $CheckPort3389 += $CurrentAddress
+
+    }
+
+}
+
+# Check DNS for the existence of a PTR record for each IP, and collect any IPs missing PTR records in $CheckPTR.
+$IPAddresses | ForEach-Object {
+
+    $CurrentAddress = $_
+
+    Try {
+
+        $DiscardedOutput = Resolve-DnsName $CurrentAddress -ErrorAction Stop 3>$null
+
+    }
+
+    Catch {
+
+        $CheckPTR += $CurrentAddress
+
+    }
+
+}
+
+<#
+    Outputs
+############################################################################################>
 
 Write-Output "`n"
 
 Write-Output "DNS was checked for the following reverse zones: `n"
 
-$ReverseZonesFinal + "`n"
+If ($ReverseZonesFinal.Count -eq "0") {
 
-Write-Output "The following IP addresses did not resolve to a hostname: `n"
+    Write-Output "None. `n"
 
-$IPAddresses + "`n"
+}
+
+Else {
+
+    $ReverseZonesFinal + "`n"
+
+}
+
+
+
+Write-Output "DNS was checked for the following IP addresses: `n"
+
+If ($IPAddresses.Count -eq "0") {
+
+    Write-Output "None. `n"
+
+}
+
+Else {
+
+    $IPAddresses + "`n"
+
+}
 
 Write-Output "The following DNS reverse zones may not be present in DNS (but should be):`n"
 
@@ -74,4 +190,59 @@ Else {
 
     $MissingZones + "`n"
 
-    }
+}
+
+Write-Output "The following IP addresses did not resolve to a hostname: `n"
+
+If ($CheckPTR.Count -eq "0") {
+
+    Write-Output "None. `n"
+
+}
+
+Else {
+
+    $CheckPTR + "`n"
+
+}
+
+Write-Output "The current host (hostname) cannot connect to the following IP addresses on TCP Port 135: `n"
+
+If ($CheckPort135.Count -eq "0") {
+
+    Write-Output "None. `n"
+
+}
+
+Else {
+
+    $CheckPort135 + "`n"
+
+}
+
+Write-Output "The current host (hostname) cannot connect to the following IP addresses on TCP Port 3389: `n"
+
+If ($CheckPort3389.Count -eq "0") {
+
+    Write-Output "None. `n"
+
+}
+
+Else {
+
+    $CheckPort3389 + "`n"
+
+}
+
+Write-Output "Official Microsoft documentation on 'Network Name Resolution (NNR) in Microsoft Defender for Identity' can be found here: `n"
+
+" ~ Link Valid as of November 2025 ~ `n"
+
+"https://aka.ms/mdi/nnr/troubleshooting `n"
+
+
+    
+
+
+
+
